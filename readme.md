@@ -176,21 +176,7 @@ fruits-ninja-opencv/
 │
 ├── main.py                 # Main game file
 ├── README.md              # This file
-├── requirements.txt       # Python dependencies
-├── .gitignore            # Git ignore file
-│
-├── assets/               # Game assets (optional)
-│   ├── images/          # Fruit images, backgrounds
-│   ├── sounds/          # Sound effects (if implemented)
-│   └── fonts/           # Custom fonts
-│
-├── src/                  # Source code modules (optional organization)
-│   ├── detector.py      # Color detection module
-│   ├── game_logic.py    # Game mechanics
-│   └── utils.py         # Utility functions
-│
-└── docs/                # Additional documentation
-    └── calibration.md   # Color calibration guide
+
 ```
 
 ---
@@ -236,11 +222,7 @@ fruits-ninja-opencv/
 | Key | Action |
 |-----|--------|
 | `q` | Quit the game |
-| `r` | Restart game |
-| `c` | Clear trail/reset |
-| `p` | Pause/Resume |
-| `h` | Show/Hide help |
-| `ESC` | Exit to menu |
+
 
 ### On-Screen Controls
 

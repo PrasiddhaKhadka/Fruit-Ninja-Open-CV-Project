@@ -23,7 +23,7 @@ score = 0
 lives = 3
 combo = 0
 max_combo = 0
-game_state = "MENU"  # MENU, PLAYING, GAME_OVER
+game_state = "MENU"  # MENU, COUNTDOWN, PLAYING, GAME_OVER
 spawn_timer = 0
 spawn_rate = 60  # frames between spawns
 difficulty_timer = 0
@@ -33,6 +33,15 @@ base_speed_min = 3
 base_speed_max = 7
 speed_multiplier = 1.0
 fruits_per_spawn = 1  # Number of fruits to spawn at once
+
+# Countdown variables
+countdown_value = 3
+countdown_timer = 0
+countdown_start = False
+
+# Player snapshot
+player_snapshot = None
+snapshot_taken = False
 
 # ---------- Trail for slash effect ----------
 trail_points = deque(maxlen=30)
@@ -108,8 +117,10 @@ def on_smoothing_change(val):
 
 # ---------- Fruit/Object Class ----------
 class FallingObject:
-    def __init__(self, speed_multiplier=1.0, bomb_chance_increase=0):
-        self.x = random.randint(100, SCREEN_WIDTH - 100)
+    def __init__(self, speed_multiplier=1.0, bomb_chance_increase=0, x_offset=0):
+        # Add offset to x position for simultaneous spawns
+        base_x = random.randint(150, SCREEN_WIDTH - 150)
+        self.x = max(100, min(SCREEN_WIDTH - 100, base_x + x_offset))
         self.y = -50
         # Speed increases with multiplier
         base_speed = random.uniform(base_speed_min, base_speed_max)
@@ -273,6 +284,7 @@ def reset_game():
     global score, lives, combo, max_combo, falling_objects, game_state
     global spawn_timer, difficulty_timer, spawn_rate, kalman_filter
     global level, score_threshold, speed_multiplier, fruits_per_spawn
+    global countdown_value, countdown_timer, countdown_start
     score = 0
     lives = 3
     combo = 0
@@ -285,7 +297,10 @@ def reset_game():
     score_threshold = 25
     speed_multiplier = 1.0
     fruits_per_spawn = 1
-    game_state = "PLAYING"
+    countdown_value = 3
+    countdown_timer = 0
+    countdown_start = True
+    game_state = "COUNTDOWN"
     kalman_filter = KalmanFilter()
 
 def level_up():
@@ -304,7 +319,7 @@ def level_up():
     return True
 
 def draw_ui(frame):
-    """Draw score, lives, combo, level"""
+    """Draw score, lives, combo, level, and player snapshot"""
     # Semi-transparent background for UI
     overlay = frame.copy()
     cv2.rectangle(overlay, (0, 0), (SCREEN_WIDTH, 90), (0, 0, 0), -1)
@@ -333,16 +348,49 @@ def draw_ui(frame):
                  (bar_x + int(bar_width * progress), bar_y + bar_height), 
                  (0, 255, 150), -1)
     
-    # Lives (heart shapes)
-    for i in range(lives):
-        heart_x = SCREEN_WIDTH - 60 - i*50
-        heart_y = 40
-        # Simple heart using circles
-        cv2.circle(frame, (heart_x-8, heart_y-5), 10, (0, 0, 255), -1)
-        cv2.circle(frame, (heart_x+8, heart_y-5), 10, (0, 0, 255), -1)
-        pts = np.array([[heart_x-18, heart_y], [heart_x, heart_y+15], 
-                       [heart_x+18, heart_y]], np.int32)
-        cv2.fillPoly(frame, [pts], (0, 0, 255))
+    # Player snapshot with hearts (top right corner)
+    if player_snapshot is not None:
+        snapshot_size = 120
+        snapshot_x = SCREEN_WIDTH - snapshot_size - 20
+        snapshot_y = 10
+        
+        # Resize and place snapshot
+        snapshot_resized = cv2.resize(player_snapshot, (snapshot_size, snapshot_size))
+        
+        # Create circular mask for snapshot
+        mask = np.zeros((snapshot_size, snapshot_size), dtype=np.uint8)
+        cv2.circle(mask, (snapshot_size//2, snapshot_size//2), snapshot_size//2, 255, -1)
+        
+        # Apply mask
+        for c in range(3):
+            frame[snapshot_y:snapshot_y+snapshot_size, snapshot_x:snapshot_x+snapshot_size, c] = \
+                np.where(mask == 255, snapshot_resized[:, :, c], 
+                        frame[snapshot_y:snapshot_y+snapshot_size, snapshot_x:snapshot_x+snapshot_size, c])
+        
+        # Border around snapshot
+        cv2.circle(frame, (snapshot_x + snapshot_size//2, snapshot_y + snapshot_size//2), 
+                  snapshot_size//2, (0, 255, 255), 3)
+        
+        # Lives (hearts) below snapshot
+        heart_start_y = snapshot_y + snapshot_size + 20
+        for i in range(3):
+            heart_x = snapshot_x + 20 + i*35
+            heart_y = heart_start_y
+            
+            # Filled hearts for remaining lives
+            if i < lives:
+                cv2.circle(frame, (heart_x-6, heart_y-4), 8, (0, 0, 255), -1)
+                cv2.circle(frame, (heart_x+6, heart_y-4), 8, (0, 0, 255), -1)
+                pts = np.array([[heart_x-14, heart_y], [heart_x, heart_y+12], 
+                               [heart_x+14, heart_y]], np.int32)
+                cv2.fillPoly(frame, [pts], (0, 0, 255))
+            else:
+                # Empty hearts for lost lives
+                cv2.circle(frame, (heart_x-6, heart_y-4), 8, (100, 100, 100), 2)
+                cv2.circle(frame, (heart_x+6, heart_y-4), 8, (100, 100, 100), 2)
+                pts = np.array([[heart_x-14, heart_y], [heart_x, heart_y+12], 
+                               [heart_x+14, heart_y]], np.int32)
+                cv2.polylines(frame, [pts], True, (100, 100, 100), 2)
     
     # Combo with glow effect
     if combo > 1:
@@ -358,7 +406,7 @@ def draw_ui(frame):
                    cv2.FONT_HERSHEY_SIMPLEX, 1.8, (0, 255, 255), 4)
 
 def draw_menu(frame):
-    """Draw main menu"""
+    """Draw main menu with snapshot instruction"""
     overlay = frame.copy()
     cv2.rectangle(overlay, (0, 0), (SCREEN_WIDTH, SCREEN_HEIGHT), (0, 0, 0), -1)
     cv2.addWeighted(overlay, 0.7, frame, 0.3, 0, frame)
@@ -375,22 +423,100 @@ def draw_menu(frame):
                cv2.FONT_HERSHEY_SIMPLEX, 3.5, (0, 255, 150), 6)
     
     # Instructions
-    instructions = [
-        "Hold GREEN OBJECT to slash",
-        "Slash fruits to score points",
-        "Avoid BOMBS!",
-        "Don't miss fruits!",
-        "",
-        "Wave green object to START"
-    ]
+    if not snapshot_taken:
+        instructions = [
+            "STAND IN FRONT OF CAMERA",
+            "Get ready for your photo!",
+            "",
+            "Wave green object to CAPTURE"
+        ]
+        
+        y_pos = 320
+        for i, line in enumerate(instructions):
+            size = 1.2 if i == 0 else 0.9
+            color = (0, 255, 255) if i == 0 else (255, 255, 255)
+            text_size = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, size, 2)[0]
+            cv2.putText(frame, line,
+                       (SCREEN_WIDTH//2 - text_size[0]//2, y_pos),
+                       cv2.FONT_HERSHEY_SIMPLEX, size, color, 2)
+            y_pos += 60 if i == 0 else 50
+    else:
+        instructions = [
+            "Hold GREEN OBJECT to slash",
+            "Slash fruits to score points",
+            "Avoid BOMBS!",
+            "Don't miss fruits!",
+            "",
+            "Wave green object to START"
+        ]
+        
+        y_pos = 320
+        for line in instructions:
+            text_size = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, 0.9, 2)[0]
+            cv2.putText(frame, line,
+                       (SCREEN_WIDTH//2 - text_size[0]//2, y_pos),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
+            y_pos += 55
+
+def draw_countdown(frame):
+    """Draw countdown screen"""
+    overlay = frame.copy()
+    cv2.rectangle(overlay, (0, 0), (SCREEN_WIDTH, SCREEN_HEIGHT), (0, 0, 0), -1)
+    cv2.addWeighted(overlay, 0.5, frame, 0.5, 0, frame)
     
-    y_pos = 320
-    for line in instructions:
-        text_size = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, 0.9, 2)[0]
-        cv2.putText(frame, line,
-                   (SCREEN_WIDTH//2 - text_size[0]//2, y_pos),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
-        y_pos += 55
+    # Draw player snapshot during countdown
+    if player_snapshot is not None:
+        snapshot_size = 150
+        snapshot_x = SCREEN_WIDTH - snapshot_size - 30
+        snapshot_y = 20
+        
+        snapshot_resized = cv2.resize(player_snapshot, (snapshot_size, snapshot_size))
+        
+        # Circular mask
+        mask = np.zeros((snapshot_size, snapshot_size), dtype=np.uint8)
+        cv2.circle(mask, (snapshot_size//2, snapshot_size//2), snapshot_size//2, 255, -1)
+        
+        for c in range(3):
+            frame[snapshot_y:snapshot_y+snapshot_size, snapshot_x:snapshot_x+snapshot_size, c] = \
+                np.where(mask == 255, snapshot_resized[:, :, c], 
+                        frame[snapshot_y:snapshot_y+snapshot_size, snapshot_x:snapshot_x+snapshot_size, c])
+        
+        cv2.circle(frame, (snapshot_x + snapshot_size//2, snapshot_y + snapshot_size//2), 
+                  snapshot_size//2, (0, 255, 255), 4)
+    
+    # Get ready text
+    ready_text = "GET READY!"
+    text_size = cv2.getTextSize(ready_text, cv2.FONT_HERSHEY_SIMPLEX, 2, 4)[0]
+    cv2.putText(frame, ready_text,
+               (SCREEN_WIDTH//2 - text_size[0]//2, SCREEN_HEIGHT//2 - 100),
+               cv2.FONT_HERSHEY_SIMPLEX, 2, (0, 255, 255), 4)
+    
+    # Countdown number with massive glow effect
+    if countdown_value > 0:
+        countdown_text = str(countdown_value)
+        text_size = cv2.getTextSize(countdown_text, cv2.FONT_HERSHEY_SIMPLEX, 10, 15)[0]
+        x_pos = SCREEN_WIDTH//2 - text_size[0]//2
+        y_pos = SCREEN_HEIGHT//2 + 80
+        
+        # Massive glow
+        for offset in [(10,10), (-10,10), (10,-10), (-10,-10), (0,10), (10,0), (-10,0), (0,-10)]:
+            cv2.putText(frame, countdown_text, (x_pos+offset[0], y_pos+offset[1]),
+                       cv2.FONT_HERSHEY_SIMPLEX, 10, (0, 200, 255), 10)
+        # Main number
+        cv2.putText(frame, countdown_text, (x_pos, y_pos),
+                   cv2.FONT_HERSHEY_SIMPLEX, 10, (0, 255, 255), 15)
+    else:
+        go_text = "GO!"
+        text_size = cv2.getTextSize(go_text, cv2.FONT_HERSHEY_SIMPLEX, 10, 15)[0]
+        x_pos = SCREEN_WIDTH//2 - text_size[0]//2
+        y_pos = SCREEN_HEIGHT//2 + 80
+        
+        # Glow effect
+        for offset in [(10,10), (-10,10), (10,-10), (-10,-10)]:
+            cv2.putText(frame, go_text, (x_pos+offset[0], y_pos+offset[1]),
+                       cv2.FONT_HERSHEY_SIMPLEX, 10, (0, 255, 100), 10)
+        cv2.putText(frame, go_text, (x_pos, y_pos),
+                   cv2.FONT_HERSHEY_SIMPLEX, 10, (0, 255, 0), 15)
 
 def draw_game_over(frame):
     """Draw game over screen"""
@@ -494,8 +620,16 @@ while True:
                     
                     # Check for game state transitions
                     if game_state == "MENU" and len(trail_points) > 8:
-                        reset_game()
+                        if not snapshot_taken:
+                            # Take snapshot
+                            player_snapshot = frame.copy()
+                            snapshot_taken = True
+                        else:
+                            # Start countdown
+                            reset_game()
                     elif game_state == "GAME_OVER" and len(trail_points) > 8:
+                        snapshot_taken = False
+                        player_snapshot = None
                         game_state = "MENU"
                         trail_points.clear()
                         smoothed_trail.clear()
@@ -536,7 +670,18 @@ while True:
                     (0, 255, 0), current_thickness)
     
     # ---------- Game Logic ----------
-    if game_state == "PLAYING":
+    if game_state == "COUNTDOWN":
+        # Handle countdown
+        countdown_timer += 1
+        if countdown_timer >= 60:  # 1 second per count (at 60 FPS)
+            countdown_timer = 0
+            countdown_value -= 1
+            if countdown_value < 0:
+                game_state = "PLAYING"
+        
+        draw_countdown(frame)
+    
+    elif game_state == "PLAYING":
         # Check for level up
         if score >= score_threshold * level:
             level_up()
@@ -556,7 +701,21 @@ while True:
         if spawn_timer >= spawn_rate:
             # Bomb chance increases with level (2% per level, max 15%)
             bomb_chance_increase = min((level - 1) * 2, 15)
-            falling_objects.append(FallingObject(speed_multiplier, bomb_chance_increase))
+            
+            # Spawn multiple fruits/bombs at once
+            spawn_count = fruits_per_spawn
+            spacing = 200  # Horizontal spacing between objects
+            
+            # Calculate starting position to center the group
+            total_width = (spawn_count - 1) * spacing
+            start_offset = -total_width / 2
+            
+            for i in range(spawn_count):
+                x_offset = start_offset + (i * spacing)
+                # Add some randomness to offset
+                x_offset += random.randint(-50, 50)
+                falling_objects.append(FallingObject(speed_multiplier, bomb_chance_increase, x_offset))
+            
             spawn_timer = 0
         
         # No more time-based difficulty - only score-based now
